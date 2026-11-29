@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm pack --dry-run --ignore-scripts
+
+  publish:
+    needs: quality
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          check-latest: true
+          package-manager-cache: false
+      - run: npm install --global npm@latest
+      - name: Verify tag and check npm
+        id: release
+        run: |
+          node --input-type=module <<'JS'
+          import { spawnSync } from 'node:child_process';
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const { name, version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          if (process.env.GITHUB_REF_NAME !== `v${version}`) {
+            throw new Error(`Release tag must match package.json (v${version})`);
+          }
+          const packageVersion = `${name}@${version}`;
+          const lookup = spawnSync('npm', ['view', packageVersion, 'version', '--json'], { encoding: 'utf8' });
+          if (lookup.error) throw lookup.error;
+          const data = JSON.parse(lookup.stdout || 'null');
+          if (lookup.status === 0 && data === version) {
+            console.log(`${packageVersion} is already published`);
+            appendFileSync(process.env.GITHUB_OUTPUT, 'publish=false\n');
+          } else if (lookup.status !== 0 && data?.error?.code === 'E404') {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'publish=true\n');
+          } else {
+            throw new Error(`Could not determine registry status for ${packageVersion}`);
+          }
+          JS
+      - if: steps.release.outputs.publish == 'true'
+        run: npm ci
+      - if: steps.release.outputs.publish == 'true'
+        run: npm publish --provenance --access public

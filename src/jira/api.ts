@@ -1,4 +1,5 @@
 import { OperationError, requestJson } from "../http.js";
+import type { Config } from "../config.js";
 
 type Query = Record<string, string | number | undefined>;
 
@@ -28,19 +29,14 @@ export function pathSegment(value: string) {
 export const issuePath = (key: string) => `/rest/api/3/issue/${pathSegment(key)}`;
 
 export class JiraClient {
-  private readonly host = process.env.JIRA_HOST?.trim();
-  private readonly username = process.env.JIRA_USERNAME;
-  private readonly token = process.env.JIRA_API_TOKEN;
+  constructor(private readonly config: Config["jira"]) {}
 
   private request<T>(operation: string, path: string, method: "GET" | "POST" | "PUT" | "DELETE", query?: Query, body?: unknown, expectJson = true): Promise<T> {
-    if (!this.host || !/^[\w.-]+(?::\d+)?$/.test(this.host) || !this.username || !this.token) {
-      throw new OperationError(`${operation}: configure JIRA_HOST, JIRA_USERNAME and JIRA_API_TOKEN`, undefined, operation);
-    }
-    const url = new URL(`https://${this.host}${path}`);
+    const url = new URL(`${this.config.baseUrl}${path}`);
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
-    const auth = Buffer.from(`${this.username}:${this.token}`).toString("base64");
+    const auth = Buffer.from(`${this.config.username}:${this.config.token}`).toString("base64");
     return requestJson<T>(url.href, operation, method, { Authorization: `Basic ${auth}` }, body, expectJson);
   }
 

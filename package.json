@@ -1,31 +1,43 @@
 {
-  "name": "jira-mcp",
-  "version": "1.1.0",
-  "description": "JIRA MCP Integration for Claude",
+  "name": "@nayzo/jira-mcp",
+  "version": "2.0.0",
+  "description": "Model Context Protocol server for Jira Cloud and Zephyr Squad Cloud",
   "type": "module",
+  "license": "MIT",
+  "author": "Ala Eddine Khefifi <alakfpro@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nayzo/jira-mcp.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.12.0"
   },
   "bin": {
     "jira-mcp": "./build/index.js"
   },
   "scripts": {
-    "build": "tsc && chmod 755 build/index.js",
-    "build-win": "tsc",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "build": "node scripts/build-bin.mjs clean && tsc && node scripts/build-bin.mjs",
+    "lint": "eslint .",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm run build"
   },
   "files": [
-    "build"
+    "build/**/*.js",
+    "CHANGELOG.md"
   ],
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.7.0",
-    "@types/jsonwebtoken": "^9.0.9",
-    "dotenv": "^16.4.7",
-    "jsonwebtoken": "^9.0.2",
-    "zod": "^3.24.2"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^22.13.10",
-    "typescript": "^5.9.3"
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.7",
+    "eslint": "^10.16.0",
+    "globals": "^17.0.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0"
   }
 }

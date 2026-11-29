@@ -6,41 +6,48 @@ export class OperationError extends Error {
     message: string,
     readonly status?: number,
     readonly operation?: string,
-    readonly errorMessages: string[] = [],
-    readonly errors: Record<string, string> = {},
     readonly writeFailure?: WriteFailure,
   ) {
     super(message);
   }
 }
 
-type ErrorDetails = { error: string; status?: number; operation?: string; errorMessages?: string[]; errors?: Record<string, string> };
-
-export function safeError(error: unknown): ErrorDetails {
+export function safeError(error: unknown): { error: string; status?: number; operation?: string } {
   if (!(error instanceof OperationError)) return { error: "Unexpected internal error" };
   return {
     error: error.message,
     status: error.status,
     operation: error.operation,
-    ...(error.errorMessages.length ? { errorMessages: error.errorMessages } : {}),
-    ...(Object.keys(error.errors).length ? { errors: error.errors } : {}),
   };
 }
 
-function redact(text: string, secrets: string[]): string {
-  const values = [...secrets, ...[
-    "JIRA_USERNAME", "JIRA_API_TOKEN", "ZAPI_ACCESS_KEY", "ZAPI_SECRET_KEY", "ZEPHYR_API_TOKEN",
-  ].map((key) => process.env[key])].filter((value): value is string => Boolean(value));
-  const basic = Buffer.from(`${process.env.JIRA_USERNAME}:${process.env.JIRA_API_TOKEN}`).toString("base64");
-  const variants = [basic, ...values.flatMap((value) => [value, encodeURIComponent(value)])];
-  for (const value of variants.sort((a, b) => b.length - a.length)) {
-    text = text.replaceAll(value, "[REDACTED]");
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+
+// Bounds the memory used by one upstream response and the size of what can reach the MCP client.
+async function readLimitedJson(response: Response): Promise<unknown> {
+  const declared = Number(response.headers.get("Content-Length"));
+  if (declared > MAX_RESPONSE_BYTES || !response.body) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
   }
-  return text
-    .replace(/\b(Basic|Bearer|JWT)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]")
-    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, "[REDACTED]")
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .slice(0, 500);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
+    if (done || !value) break;
+    size += value.byteLength;
+    if (size > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return undefined;
+  }
 }
 
 function retryDelay(header: string | null): number {
@@ -79,7 +86,7 @@ export async function requestJson<T>(
   } catch {
     throw new OperationError(
       `${operation}: request failed${isWrite ? "; verify whether the write succeeded before retrying" : ""}`,
-      undefined, operation, [], {}, isWrite ? "uncertain" : undefined,
+      undefined, operation, isWrite ? "uncertain" : undefined,
     );
   }
 
@@ -87,25 +94,25 @@ export async function requestJson<T>(
     await response.body?.cancel().catch(() => undefined);
     return undefined as T;
   }
-  const data: unknown = await response.json().catch(() => undefined);
   if (response.ok) {
+    const data: unknown = await readLimitedJson(response);
     if (data !== undefined) return data as T;
     throw new OperationError(
       `${operation}: invalid JSON from server${isWrite ? "; verify whether the write succeeded before retrying" : ""}`,
-      response.status, operation, [], {}, isWrite ? "uncertain" : undefined,
+      response.status, operation, isWrite ? "uncertain" : undefined,
     );
   }
 
-  const details = data as { errorMessages?: unknown; errors?: unknown } | undefined;
-  const sanitize = (text: string) => redact(text, Object.values(headers));
-  const errorMessages = Array.isArray(details?.errorMessages)
-    ? details.errorMessages.filter((value): value is string => typeof value === "string").slice(0, 10).map(sanitize)
-    : [];
-  const errors = Object.fromEntries(details?.errors && typeof details.errors === "object" && !Array.isArray(details.errors)
-    ? Object.entries(details.errors).filter((entry): entry is [string, string] => typeof entry[1] === "string")
-      .slice(0, 20).map(([key, value]) => [sanitize(key), sanitize(value)])
-    : []);
+  await response.body?.cancel().catch(() => undefined);
   const refused = response.status >= 400 && response.status < 500 && response.status !== 408;
-  throw new OperationError(`${operation}: HTTP ${response.status}`, response.status, operation, errorMessages, errors,
+  const hint = ({
+    400: "check the fields and their values in Jira or Zephyr",
+    401: "check your configured credentials",
+    403: "check permissions for this operation",
+    404: "check the identifier and access permissions",
+    429: "rate limited; try again later",
+  } as Record<number, string>)[response.status];
+  const detail = isWrite && !refused ? "verify whether the write succeeded before retrying" : hint;
+  throw new OperationError(`${operation}: HTTP ${response.status}${detail ? `; ${detail}` : ""}`, response.status, operation,
     isWrite ? (refused ? "rejected" : "uncertain") : undefined);
 }

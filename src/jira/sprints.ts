@@ -12,12 +12,11 @@ export async function getSprints(jira: JiraClient, board: number, state?: Sprint
   return values.map(({ id, name, state, startDate, endDate, goal }) => ({ id, name, state, startDate, endDate, goal }));
 }
 
-export async function resolveSprint(jira: JiraClient, id: number | undefined, name: string | undefined) {
+export async function resolveSprint(jira: JiraClient, id: number | undefined, name: string | undefined, board: number | undefined) {
   if (name === undefined) return id;
   if (id !== undefined) throw new OperationError("Provide sprint_id or sprint, not both");
   if (!name.trim()) throw new OperationError("sprint must not be blank");
-  const board = Number(process.env.JIRA_SPRINT_BOARD_ID);
-  if (!Number.isSafeInteger(board) || board <= 0) {
+  if (board === undefined) {
     throw new OperationError("Configure JIRA_SPRINT_BOARD_ID to use a sprint name, or provide sprint_id");
   }
   const matches = (await getSprints(jira, board)).filter((sprint) => sprint.name.toLowerCase() === name.trim().toLowerCase());

@@ -1,35 +1,35 @@
-import { createHash } from "node:crypto";
-import jwt from "jsonwebtoken";
+import { createHash, createHmac } from "node:crypto";
+import type { ZephyrConfig } from "../config.js";
+
+const encode = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g, (char) =>
+  `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+const sort = (a: string, b: string) => a < b ? -1 : Number(a > b);
+
+export function queryStringHash(method: string, apiPath: string, query: URLSearchParams): string {
+  const groups = new Map<string, string[]>();
+  for (const [key, value] of query) {
+    if (key === "jwt") continue;
+    const encoded = encode(key);
+    const group = groups.get(encoded) ?? [];
+    group.push(encode(value));
+    groups.set(encoded, group);
+  }
+  const canonicalQuery = [...groups].sort(([a], [b]) => sort(a, b))
+    .map(([key, values]) => `${key}=${values.sort(sort).join(",")}`).join("&");
+  const canonicalPath = (apiPath.replace(/\/$/, "") || "/").replaceAll("&", "%26");
+  return createHash("sha256").update(`${method.toUpperCase()}&${canonicalPath}&${canonicalQuery}`).digest("hex");
+}
 
 export function generateZephyrJwt(
-  method: string,
+  { accountId, accessKey, secretKey }: ZephyrConfig,
+  method: "GET" | "POST",
   apiPath: string,
-  queryParams: Record<string, string> = {},
-  expirationSec: number = 3600
+  query: URLSearchParams,
+  now = Math.floor(Date.now() / 1000),
 ): string {
-  const canonicalQuery = Object.keys(queryParams)
-    .sort()
-    .map((key) => `${key}=${queryParams[key as keyof typeof queryParams]}`)
-    .join("&");
-
-  const canonical = `${method.toUpperCase()}&${apiPath}&${canonicalQuery}`;
-
-  const qsh = createHash("sha256")
-    .update(canonical, "utf8")
-    .digest("hex");
-
-  const now = Math.floor(Date.now() / 1000);
-  const exp = now + expirationSec;
-
-  const payload = {
-    sub: process.env.ZAPI_ACCOUNT_ID,
-    iss: process.env.ZAPI_ACCESS_KEY,
-    qsh, // query-string hash
-    iat: now,
-    exp,
-  };
-
-  return jwt.sign(payload, process.env.ZAPI_SECRET_KEY || "", {
-    algorithm: "HS256",
-  });
+  const base64 = (data: object) => Buffer.from(JSON.stringify(data)).toString("base64url");
+  const payload = { sub: accountId, iss: accessKey, qsh: queryStringHash(method, apiPath, query), iat: now, exp: now + 300 };
+  const input = `${base64({ alg: "HS256", typ: "JWT" })}.${base64(payload)}`;
+  const signature = createHmac("sha256", secretKey).update(input).digest("base64url");
+  return `${input}.${signature}`;
 }

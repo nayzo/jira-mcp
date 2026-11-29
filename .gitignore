@@ -9,12 +9,15 @@ build/
 dist/
 *.tsbuildinfo
 
-# Environment variables (keep .env.dist tracked)
+# Local environment files and client configurations
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.dist
+.mcp.json
+.cursor/mcp.json
+.npmrc
+merged-jira-mcp-config.json
+jira-mcp-minimal-config.json
 
 # Editor directories and files
 .idea/
@@ -31,18 +34,6 @@ dist/
 ehthumbs.db
 Thumbs.db
 
-# Configuration files
-merged-jira-mcp-config.json
-jira-mcp-minimal-config.json
-
-# Utility scripts with proprietary data (3E/AIPHS specific)
-/scripts/jira-mcp-wrapper.js
-ValidationEpic.md
-
-# Root-level utility scripts (project-specific)
-/*.js
-/*.mjs
-!/jest.config.js
-!/eslint.config.js
-
 .claude
+/qa-node-pg.sh
+/*.tgz
