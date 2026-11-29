@@ -21,6 +21,35 @@ export function safeError(error: unknown): { error: string; status?: number; ope
   };
 }
 
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+
+// Bounds the memory used by one upstream response and the size of what can reach the MCP client.
+async function readLimitedJson(response: Response): Promise<unknown> {
+  const declared = Number(response.headers.get("Content-Length"));
+  if (declared > MAX_RESPONSE_BYTES || !response.body) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
+    if (done || !value) break;
+    size += value.byteLength;
+    if (size > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
 function retryDelay(header: string | null): number {
   if (header === null) return 2_000;
   if (/^\d+$/.test(header)) return Number(header) * 1_000;
@@ -66,7 +95,7 @@ export async function requestJson<T>(
     return undefined as T;
   }
   if (response.ok) {
-    const data: unknown = await response.json().catch(() => undefined);
+    const data: unknown = await readLimitedJson(response);
     if (data !== undefined) return data as T;
     throw new OperationError(
       `${operation}: invalid JSON from server${isWrite ? "; verify whether the write succeeded before retrying" : ""}`,

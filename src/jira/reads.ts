@@ -14,7 +14,8 @@ export const searchFields = "summary,issuetype,status,priority,assignee,parent,u
 const preview = (value: unknown) => {
   if (value === null || value === undefined) return value;
   const markdown = adfToMarkdown(value);
-  return markdown.length > 1_000 ? `${markdown.slice(0, 1_000)}…` : markdown;
+  // Drop the last partial word: a configured secret cut by the limit would no longer match the redaction filter.
+  return markdown.length > 1_000 ? `${markdown.slice(0, 1_000).replace(/(?<=\s)\S{1,200}$/, "")}…` : markdown;
 };
 
 function person(value: Person | null | undefined) {

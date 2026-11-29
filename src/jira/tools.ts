@@ -63,16 +63,16 @@ export function registerTools(server: McpServer, jira: JiraClient, config: Confi
 
   function tool<S extends z.ZodRawShape>(
     name: string, description: string, shape: S,
-    handler: (args: z.output<ReturnType<typeof strict<S>>>) => Promise<CallToolResult>,
+    handler: (args: z.output<ReturnType<typeof strict<S>>>, signal: AbortSignal) => Promise<CallToolResult>,
     mode: "read" | "write" | "transition" = "read",
   ) {
     const readOnly = mode === "read" || (mode === "transition" && !config.writesEnabled);
     server.registerTool<never, ReturnType<typeof strict<S>>>(name, {
       description, inputSchema: strict(shape),
       annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: true },
-    }, (args) => runTool(name, async () => {
+    }, (args, extra) => runTool(name, async () => {
       if (mode === "write") requireWrite("confirm" in args && args.confirm === true);
-      return handler(args);
+      return handler(args, extra.signal);
     }));
   }
 
@@ -353,7 +353,7 @@ export function registerTools(server: McpServer, jira: JiraClient, config: Confi
     steps: z.array(strict({
       step: richText, data: z.string().max(32_000).optional(), result: z.string().max(32_000).optional(),
     })).min(1).max(50),
-  }, async ({ ticket_key, steps }) => {
+  }, async ({ ticket_key, steps }, signal) => {
     const zephyr = zephyrConfig();
     const batchResult = (text: string, details: object, failed: boolean) => {
       const response = result(text, failed);
@@ -375,9 +375,9 @@ export function registerTools(server: McpServer, jira: JiraClient, config: Confi
     const reports = [];
     let stop = false;
     for (const [index, step] of steps.entries()) {
-      if (stop) {
+      if (stop || signal.aborted) {
         results.push(`Step ${index + 1}: Not attempted`);
-        reports.push({ step: index + 1, ...skipStep("Stopped after an earlier step was not confirmed",
+        reports.push({ step: index + 1, ...skipStep(signal.aborted ? "The request was cancelled before this step was sent" : "Stopped after an earlier step was not confirmed",
           "Resolve the earlier step first, then submit only remaining steps that are missing from Zephyr.") });
         continue;
       }
