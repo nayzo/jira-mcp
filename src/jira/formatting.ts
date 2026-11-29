@@ -1,9 +1,18 @@
-// Helper functions for formatting data for JIRA API
+type TextNode = {
+  type: "text";
+  text: string;
+  marks?: ({ type: "code" | "strong" } | { type: "link"; attrs: { href: string } })[];
+};
+type Paragraph = { type: "paragraph"; content: TextNode[] };
+type Block = Paragraph
+  | { type: "heading"; attrs: { level: number }; content: TextNode[] }
+  | { type: "codeBlock"; attrs?: { language: string }; content?: TextNode[] }
+  | { type: "bulletList"; content: { type: "listItem"; content: Paragraph[] }[] };
 
 // Parse inline Markdown and Jira Wiki Markup (code, bold, links) into ADF text nodes
 // Handles: `backtick`, {{wiki}}, **bold**, [label](url), bare http(s) URLs
-function parseInlineMarkdown(text: string): any[] {
-  const nodes: any[] = [];
+function parseInlineMarkdown(text: string): TextNode[] {
+  const nodes: TextNode[] = [];
   const regex = /(`[^`]+`|\{\{[^}]+\}\}|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>]*[^\s<>.,;:!?)])/g;
   let lastIndex = 0;
   let match;
@@ -50,8 +59,8 @@ export function formatJiraContent(
     };
   }
 
-  const lines = content.split("\n");
-  const adfContent: any[] = [];
+  const lines = content.split(/\r?\n/);
+  const adfContent: Block[] = [];
   let i = 0;
 
   while (i < lines.length) {
@@ -82,7 +91,7 @@ export function formatJiraContent(
         i++;
       }
       i++;
-      const codeBlock: any = { type: "codeBlock" };
+      const codeBlock: Extract<Block, { type: "codeBlock" }> = { type: "codeBlock" };
       if (fenceMatch[1]) codeBlock.attrs = { language: fenceMatch[1] };
       if (codeLines.length > 0) codeBlock.content = [{ type: "text", text: codeLines.join("\n") }];
       adfContent.push(codeBlock);
@@ -91,7 +100,7 @@ export function formatJiraContent(
 
     // Group consecutive bullet points into a single list.
     if (/^[-*]\s+/.test(line)) {
-      const listItems: any[] = [];
+      const listItems: Extract<Block, { type: "bulletList" }>["content"] = [];
       while (i < lines.length && /^[-*]\s+/.test(lines[i])) {
         const itemText = lines[i].replace(/^[-*]\s+/, "");
         listItems.push({

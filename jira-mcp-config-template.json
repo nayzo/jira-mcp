@@ -1,44 +1,12 @@
 {
   "mcpServers": {
     "jira-mcp": {
-      "command": "node",
-      "args": ["/path/to/project/build/index.js"],
+      "command": "npx",
+      "args": ["-y", "@nayzo/jira-mcp"],
       "env": {
-        "JIRA_HOST": "your-site.atlassian.net",
-        "JIRA_USERNAME": "your-email@example.com",
-        "JIRA_API_TOKEN": "your_api_token",
-        "JIRA_PROJECT_KEY": "your_project_key",
-        
-        "AUTO_CREATE_TEST_TICKETS": "true",
-
-        "JIRA_DEFAULT_ASSIGNEE_ACCOUNT_ID": "",
-        "JIRA_ACCEPTANCE_CRITERIA_FIELD": "",
-        "JIRA_STORY_POINTS_FIELD": "",
-        "JIRA_STORY_READINESS_FIELD": "",
-        "JIRA_STORY_READINESS_YES_ID": "",
-        "JIRA_STORY_READINESS_NO_ID": "",
-        "JIRA_CRISIS_FIELD": "",
-        "JIRA_CRISIS_YES_ID": "",
-        "JIRA_CRISIS_NO_ID": "",
-        "JIRA_SPRINT_FIELD": "",
-        "JIRA_SPRINT_BOARD_ID": "",
-        "JIRA_EPIC_LINK_FIELD": "customfield_10014",
-
-        "JIRA_PRODUCT_FIELD": "customfield_10757",
-        "JIRA_PRODUCT_VALUE": "Your Product Name",
-        "JIRA_PRODUCT_ID": "12345",
-
-        "JIRA_CATEGORY_FIELD": "customfield_10636",
-        "USE_ALTERNATE_CATEGORY": "false",
-        "JIRA_DEFAULT_CATEGORY_VALUE": "Default Category",
-        "JIRA_DEFAULT_CATEGORY_ID": "12345",
-        "JIRA_ALTERNATE_CATEGORY_VALUE": "Alternate Category",
-        "JIRA_ALTERNATE_CATEGORY_ID": "67890",
-        
-        "ZAPI_BASE_URL": "https://prod-api.zephyr4jiracloud.com/connect",
-        "ZAPI_ACCESS_KEY": "your_zephyr_access_key",
-        "ZAPI_SECRET_KEY": "your_zephyr_secret_key",
-        "ZAPI_ACCOUNT_ID": ""
+        "JIRA_HOST": "example.atlassian.net",
+        "JIRA_USERNAME": "user@example.invalid",
+        "JIRA_API_TOKEN": "replace-with-your-token"
       }
     }
   }

@@ -1,16 +1,38 @@
 #!/usr/bin/env node
-import dotenv from "dotenv";
-import { fileURLToPath } from "node:url";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { JiraClient } from "./jira/api.js";
-import { registerTools } from "./jira/tools.js";
+import { loadConfig, loadHttpConfig } from "./config.js";
+import { safeError } from "./http.js";
+import { startHttpServer } from "./mcp-http.js";
+import { connectMcpServer, maxMessageBytes } from "./server.js";
 
-dotenv.config({ path: fileURLToPath(new URL("../.env", import.meta.url)) });
+const usage = "Usage: jira-mcp [--http]\n  Default: MCP over stdio\n  --http: authenticated Streamable HTTP on 127.0.0.1\n";
 
-const server = new McpServer({ name: "jira-mcp", version: "1.0.0" });
-registerTools(server, new JiraClient());
-server.connect(new StdioServerTransport()).catch(() => {
-  console.error("[JIRA-MCP] Could not start the stdio server");
+async function main() {
+  let options;
+  try {
+    options = parseArgs({ options: { http: { type: "boolean" }, help: { type: "boolean", short: "h" } } }).values;
+  } catch {
+    process.stderr.write(usage);
+    process.exitCode = 1;
+    return;
+  }
+  if (options.help) {
+    process.stdout.write(usage);
+    return;
+  }
+  const config = loadConfig(process.env);
+  if (options.http) {
+    const listener = await startHttpServer(config, loadHttpConfig(process.env));
+    const stop = () => { listener.close(); listener.closeAllConnections(); };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    return;
+  }
+  await connectMcpServer(config, new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: maxMessageBytes }));
+}
+
+main().catch((error: unknown) => {
+  process.stderr.write(`[jira-mcp] Could not start: ${safeError(error).error}\n`);
   process.exitCode = 1;
 });

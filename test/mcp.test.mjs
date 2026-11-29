@@ -2,44 +2,39 @@ import assert from 'node:assert/strict';
 import { finished } from 'node:stream/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { accountId, accessKey, basic, serveFixtures, token, username, zephyrSecret } from './http-fixtures.mjs';
 
 const issue = '/rest/api/3/issue';
 const ticket = `${issue}/DEMO-7`;
 const own = '/rest/api/3/myself';
 const search = '/rest/api/3/search/jql';
-const catalog = '/rest/api/3/field';
 const worklog = `${ticket}/worklog`;
 const sprint = '/rest/agile/1.0/sprint/14/issue';
 const board = '/rest/agile/1.0/board/8/sprint';
 const compactFields = 'summary,issuetype,status,priority,assignee,reporter,parent,labels,created,updated,duedate,resolutiondate,description,timespent';
 const commentsQuery = { orderBy: '-created', maxResults: '5' };
 const worklogSummaryQuery = { startAt: '0', maxResults: '1' };
-const token = 'TEST_ONLY_JIRA_SECRET';
-const username = 'fixture@example.invalid';
-const accessKey = 'TEST_ONLY_ZEPHYR_ACCESS';
-const zephyrSecret = 'TEST_ONLY_ZEPHYR_SECRET';
+const bin = fileURLToPath(new URL('../build/index.js', import.meta.url));
+const linkedTestEnv = { JIRA_TEST_ISSUE_TYPE: 'Test', JIRA_TEST_LINK_TYPE: 'Tests' };
 const adf = (text, marks) => ({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text, ...(marks && { marks }) }] }] });
 const task = (extra = {}) => ({ fields: {
   project: { key: 'DEMO' }, summary: 'A task', description: adf('No description provided'), issuetype: { name: 'Task' }, ...extra,
 } });
 
 async function connect(t, fixtures = [], env = {}) {
+  const base = await serveFixtures(t, fixtures);
   const client = new Client({ name: 'contract-tests', version: '1' });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ['--require', fileURLToPath(new URL('./mock-http.cjs', import.meta.url)), fileURLToPath(new URL('../build/index.js', import.meta.url))],
+    args: [bin],
     stderr: 'pipe',
     env: {
-      JIRA_HOST: 'jira.example.invalid', JIRA_USERNAME: username, JIRA_API_TOKEN: token, JIRA_PROJECT_KEY: 'DEMO',
-      JIRA_PRODUCT_FIELD: '', JIRA_CATEGORY_FIELD: '', JIRA_DEFAULT_ASSIGNEE_ACCOUNT_ID: '', JIRA_SPRINT_BOARD_ID: '', JIRA_SPRINT_FIELD: '',
-      JIRA_EPIC_LINK_FIELD: '', JIRA_PRODUCT_ID: '', JIRA_PRODUCT_VALUE: '', JIRA_DEFAULT_CATEGORY_ID: '', JIRA_DEFAULT_CATEGORY_VALUE: '', USE_ALTERNATE_CATEGORY: 'false',
-      JIRA_STORY_POINTS_FIELD: '', JIRA_ACCEPTANCE_CRITERIA_FIELD: '', JIRA_STORY_READINESS_FIELD: '', JIRA_CRISIS_FIELD: '',
-      JIRA_STORY_READINESS_YES_ID: '', JIRA_STORY_READINESS_NO_ID: '', JIRA_CRISIS_YES_ID: '', JIRA_CRISIS_NO_ID: '',
-      AUTO_CREATE_TEST_TICKETS: 'false', DEBUG: 'true', ZAPI_BASE_URL: 'https://zephyr.example.invalid/connect',
-      ZAPI_ACCOUNT_ID: '', ZAPI_ACCESS_KEY: accessKey, ZAPI_SECRET_KEY: zephyrSecret,
-      ...env, TEST_HTTP_FIXTURES: JSON.stringify(fixtures),
+      JIRA_BASE_URL: base, JIRA_USERNAME: username, JIRA_API_TOKEN: token, JIRA_PROJECT_KEY: 'DEMO',
+      ZAPI_BASE_URL: `${base}/connect`, ZAPI_ACCOUNT_ID: accountId, ZAPI_ACCESS_KEY: accessKey, ZAPI_SECRET_KEY: zephyrSecret,
+      JIRA_ENABLE_WRITES: 'true', ...env,
     },
   });
   let stderr = '';
@@ -50,35 +45,39 @@ async function connect(t, fixtures = [], env = {}) {
     const closed = finished(stream);
     await client.close();
     await closed;
-    assert.deepEqual(stderr.trim().split('\n').filter(Boolean), fixtures.map((_, i) => `Matched HTTP fixture ${i + 1}`));
+    assert.equal(stderr, '');
   });
   const call = (name, args) => client.callTool({ name, arguments: args });
+  const writes = new Set(['create-ticket', 'update-ticket', 'add-comment', 'edit-comment', 'delete-comment', 'link-tickets',
+    'remove-issue-link', 'move-ticket-to-sprint', 'assign-ticket', 'add-worklog', 'add-test-steps']);
+  const approve = (name, args = {}) => call(name, writes.has(name) || (name === 'transition-ticket' && (args.transition_id || args.transition_name))
+    ? { confirm: true, ...args } : args);
   const read = async (name, args, error = false) => {
-    const response = await call(name, args);
+    const response = await approve(name, args);
     assert.equal(Boolean(response.isError), error, JSON.stringify(response.content));
     return JSON.parse(response.content[0].text);
   };
-  return { client, call, read };
+  return { client, call: approve, read, unconfirmed: call };
 }
 
 const writeStates = (response) => Object.fromEntries(Object.entries(response.steps).map(([name, step]) => [name, step.state]));
 
-test('the compiled stdio entrypoint exposes one catalogue and preserves historical schemas', async (t) => {
+test('the compiled stdio entrypoint advertises strict schemas and write hints', async (t) => {
   const { client } = await connect(t);
   const { tools } = await client.listTools();
   const historic = {
-    'create-ticket': ['summary issue_type description acceptance_criteria story_points create_test_ticket parent_epic sprint story_readiness project_key crisis', 'summary'],
+    'create-ticket': ['summary issue_type description custom_fields create_test_ticket parent_epic sprint project_key', 'summary confirm'],
     'get-ticket': ['ticket_id', 'ticket_id'],
-    'update-ticket': ['ticket_key summary description sprint story_readiness', 'ticket_key'],
+    'update-ticket': ['ticket_key summary description sprint custom_fields', 'ticket_key confirm'],
     'search-tickets': ['issue_type max_results additional_criteria', 'issue_type'],
     'search-tickets-jql': ['jql max_results fields', 'jql'],
-    'link-tickets': ['outward_issue inward_issue link_type', 'outward_issue inward_issue'],
-    'remove-issue-link': ['link_id', 'link_id'],
-    'add-comment': ['ticket_key body', 'ticket_key body'],
-    'edit-comment': ['ticket_key comment_id body', 'ticket_key comment_id body'],
-    'delete-comment': ['ticket_key comment_id', 'ticket_key comment_id'],
+    'link-tickets': ['outward_issue inward_issue link_type', 'outward_issue inward_issue link_type confirm'],
+    'remove-issue-link': ['link_id', 'link_id confirm'],
+    'add-comment': ['ticket_key body', 'ticket_key body confirm'],
+    'edit-comment': ['ticket_key comment_id body', 'ticket_key comment_id body confirm'],
+    'delete-comment': ['ticket_key comment_id', 'ticket_key comment_id confirm'],
     'get-test-steps': ['ticket_key', 'ticket_key'],
-    'add-test-steps': ['ticket_key steps', 'ticket_key steps'],
+    'add-test-steps': ['ticket_key steps', 'ticket_key steps confirm'],
   };
   assert.deepEqual(tools.map(({ name }) => name).sort(), [...Object.keys(historic), 'transition-ticket', 'assign-ticket', 'add-worklog',
     'get-sprints', 'move-ticket-to-sprint', 'get-myself', 'list-worklogs'].sort());
@@ -86,10 +85,11 @@ test('the compiled stdio entrypoint exposes one catalogue and preserves historic
     const schema = tools.find((tool) => tool.name === name).inputSchema;
     for (const key of keys.split(' ')) assert.ok(schema.properties[key], `${name}.${key}`);
     assert.deepEqual(schema.required.sort(), required.split(' ').sort());
+    assert.equal(schema.additionalProperties, false);
   }
-  assert.equal(tools.find(({ name }) => name === 'create-ticket').inputSchema.properties.issue_type.default, 'Task');
-  assert.equal(tools.find(({ name }) => name === 'link-tickets').inputSchema.properties.link_type.default, 'Test Case Linking');
-  assert.deepEqual(Object.keys(tools.find(({ name }) => name === 'add-comment').inputSchema.properties).sort(), ['body', 'ticket_key']);
+  assert.equal(tools.find(({ name }) => name === 'create-ticket').inputSchema.properties.confirm.const, true);
+  assert.equal(tools.find(({ name }) => name === 'delete-comment').annotations.destructiveHint, true);
+  assert.equal(tools.find(({ name }) => name === 'get-ticket').annotations.readOnlyHint, true);
 });
 
 test('creates once without the Sprint field and returns the key when the Agile write fails', async (t) => {
@@ -97,13 +97,12 @@ test('creates once without the Sprint field and returns the key when the Agile w
     { path: issue, method: 'POST', body: task(), json: { key: 'DEMO-7' }, status: 201 },
     { path: sprint, method: 'POST', body: { issues: ['DEMO-7'] }, status: 403, json: { errors: { issues: 'Missing permission' } } },
     { path: sprint, method: 'POST', body: { issues: ['DEMO-7'] }, status: 204 },
-  ], { JIRA_SPRINT_FIELD: 'customfield_10016' });
+  ], { JIRA_SPRINT_FIELD: 'customfield_71' });
   const result = await read('create-ticket', { summary: 'A task', sprint_id: 14 }, true);
   assert.equal(result.ticket_key, 'DEMO-7');
   assert.equal(result.sprint_id, 14);
   assert.deepEqual(writeStates(result), { create_ticket: 'done', move_to_sprint: 'rejected', create_test_ticket: 'not_attempted', link_test_ticket: 'not_attempted' });
   assert.equal(result.steps.move_to_sprint.status, 403);
-  assert.deepEqual(result.steps.move_to_sprint.errors, { issues: 'Missing permission' });
   assert.match(result.steps.move_to_sprint.recovery, /move-ticket-to-sprint/);
   assert.deepEqual(await read('move-ticket-to-sprint', { ticket_key: 'DEMO-7', sprint_id: 14 }), { ticket_key: 'DEMO-7', sprint_id: 14, moved: true });
 });
@@ -172,85 +171,51 @@ test('get-myself, me, explicit unassignment and the configured assignee default'
   for (const [assignee, accountId] of [['me', 'user-a'], ['unassigned', null], ['user-b', 'user-b']]) {
     assert.equal((await read('assign-ticket', { ticket_key: 'DEMO-7', assignee })).accountId, accountId);
   }
-  assert.match((await read('assign-ticket', { ticket_key: 'DEMO-7', assignee: ' ' }, true)).error, /blank/);
+  assert.equal((await call('assign-ticket', { ticket_key: 'DEMO-7', assignee: ' ' })).isError, true);
   for (const assignee of [undefined, 'me', 'unassigned']) {
     assert.match((await call('create-ticket', { summary: 'A task', assignee })).content[0].text, /Created ticket DEMO-7/);
   }
 });
 
-test('discovers fields by name, caches the catalogue and uses issue-specific select options', async (t) => {
-  const path = `${issue}/createmeta/DEMO/issuetypes`;
-  const query = { startAt: '0', maxResults: '50' };
+test('writes only configured aliases, formats each value and allows overriding create defaults', async (t) => {
   const { call } = await connect(t, [
-    { path: catalog, json: [
-      { id: 'customfield_1', name: 'sToRy PoInTs' }, { id: 'customfield_2', name: 'Acceptance Criteria' },
-      { id: 'customfield_3', name: 'Story Readiness' }, { id: 'customfield_4', name: 'Crisis' },
-    ] },
-    { path, query, json: { startAt: 0, total: 1, issueTypes: [{ id: '100', name: 'Story' }] } },
-    { path: `${path}/100`, query, json: { total: 2, fields: [
-      { fieldId: 'customfield_3', allowedValues: [{ id: '11', value: 'yes' }, { id: '12', value: 'Yes', disabled: true }] },
-      { fieldId: 'customfield_4', allowedValues: [{ id: '13', value: 'No' }] },
-    ] } },
     { path: issue, method: 'POST', status: 201, json: { key: 'DEMO-7' }, body: task({
-      issuetype: { name: 'Story' }, labels: ['QA-Testable'], customfield_1: 0, customfield_2: adf('Criteria'),
-      customfield_3: { id: '11' }, customfield_4: { id: '13' },
+      issuetype: { name: 'Example type' }, parent: { key: 'DEMO-1' }, customfield_1: 0, customfield_2: adf('Criteria'),
+      customfield_3: { id: '11' }, customfield_4: [{ id: '13' }], customfield_5: 'Free text',
     }) },
-    { path: `${ticket}/editmeta`, json: { fields: { customfield_3: { allowedValues: [{ id: '21', value: 'Yes' }] } } } },
-    { path: ticket, method: 'PUT', status: 204, body: { fields: { customfield_1: 8, customfield_3: { id: '21' } } } },
-  ]);
-  const create = await call('create-ticket', { summary: 'A task', issue_type: 'Story', story_points: 0,
-    acceptance_criteria: 'Criteria', story_readiness: 'Yes', crisis: 'No' });
+    { path: ticket, method: 'PUT', status: 204, body: { fields: { customfield_1: 8, customfield_4: [] } } },
+  ], {
+    JIRA_CUSTOM_FIELDS: JSON.stringify({
+      estimate: { id: 'customfield_1', type: 'number' }, notes: { id: 'customfield_2', type: 'adf' },
+      choice: { id: 'customfield_3', type: 'select' }, choices: { id: 'customfield_4', type: 'multi_select' },
+      reference: { id: 'customfield_5', type: 'text' },
+    }),
+    JIRA_CREATE_FIELD_DEFAULTS: '{"choice":"11","estimate":3}',
+    JIRA_DEFAULT_ISSUE_TYPE: 'Example type',
+  });
+  assert.equal((await call('update-ticket', { ticket_key: 'DEMO-7', custom_fields: { customfield_6: 1 } })).isError, true);
+  assert.equal((await call('update-ticket', { ticket_key: 'DEMO-7', custom_fields: { estimate: '8' } })).isError, true);
+  const create = await call('create-ticket', { summary: 'A task', parent_epic: 'DEMO-1',
+    custom_fields: { estimate: 0, notes: 'Criteria', choices: ['13'], reference: 'Free text' } });
   assert.match(create.content[0].text, /Created ticket DEMO-7/);
-  const update = await call('update-ticket', { ticket_key: 'DEMO-7', story_points: 8, story_readiness: 'Yes' });
+  const update = await call('update-ticket', { ticket_key: 'DEMO-7', custom_fields: { estimate: 8, choices: [] } });
   assert.match(update.content[0].text, /Successfully updated/);
 });
 
-test('explicit field and option overrides take precedence; missing and ambiguous discovered fields fail', async (t) => {
-  const { call, read } = await connect(t, [
-    { path: ticket, method: 'PUT', body: { fields: { customfield_91: { id: '7' } } }, status: 204 },
-    { path: catalog, json: [{ id: 'customfield_1', name: 'Story Points' }, { id: 'customfield_2', name: 'story points' }] },
-  ], { JIRA_STORY_READINESS_FIELD: 'customfield_91', JIRA_STORY_READINESS_NO_ID: '7' });
-  assert.match((await call('update-ticket', { ticket_key: 'DEMO-7', story_readiness: 'No' })).content[0].text, /Successfully updated/);
-  assert.match((await read('create-ticket', { summary: 'A task', story_points: 1 }, true)).steps.create_ticket.error, /ambiguous.*JIRA_STORY_POINTS_FIELD/);
-  assert.match((await read('create-ticket', { summary: 'A task', crisis: 'No' }, true)).steps.create_ticket.error, /not found.*JIRA_CRISIS_FIELD/);
+test('there is no implicit Jira project, linked ticket, or custom field', async (t) => {
+  const { read } = await connect(t, [], { JIRA_PROJECT_KEY: '' });
+  assert.match((await read('create-ticket', { summary: 'A task' }, true)).error, /JIRA_PROJECT_KEY/);
+  assert.match((await read('search-tickets', { issue_type: 'Task' }, true)).error, /JIRA_PROJECT_KEY/);
+  assert.match((await read('create-ticket', { summary: 'A task', project_key: 'DEMO', create_test_ticket: true }, true)).error, /JIRA_TEST_ISSUE_TYPE/);
 });
 
-test('rejects field ID collisions before writes, including collisions with discovered fields', async (t) => {
-  await t.test('two configured variables', async (t) => {
-    const { read } = await connect(t, [], { JIRA_PRODUCT_FIELD: 'customfield_34', JIRA_STORY_POINTS_FIELD: ' customfield_34 ' });
-    const created = await read('create-ticket', { summary: 'A task', sprint_id: 14 }, true);
-    assert.equal(created.steps.create_ticket.state, 'not_attempted');
-    assert.match(created.steps.create_ticket.error, /collision.*customfield_34/);
-    const updated = await read('update-ticket', { ticket_key: 'DEMO-7', summary: 'A task', sprint_id: 14 }, true);
-    assert.match(updated.errors.customfield_34, /JIRA_STORY_POINTS_FIELD.*JIRA_PRODUCT_FIELD/);
-    assert.deepEqual(writeStates(updated), { update_ticket: 'not_attempted', move_to_sprint: 'not_attempted' });
+test('Jira validation failures never retry or silently remove requested fields', async (t) => {
+  const { read } = await connect(t, [{ path: issue, method: 'POST', body: task({ customfield_7: 'value' }), status: 400 }], {
+    JIRA_CUSTOM_FIELDS: '{"reference":{"id":"customfield_7","type":"text"}}',
   });
-  await t.test('discovered Story Points and a configured Category', async (t) => {
-    const { read } = await connect(t, [{ path: catalog, json: [{ id: 'customfield_34', name: 'Story Points' }] }], { JIRA_CATEGORY_FIELD: 'customfield_34' });
-    const failed = await read('create-ticket', { summary: 'A task', story_points: 3 }, true);
-    assert.match(failed.steps.create_ticket.errors.customfield_34, /JIRA_CATEGORY_FIELD.*JIRA_STORY_POINTS_FIELD/);
-  });
-});
-
-test('reports optional Product and Category fields dropped after Jira validation failures', async (t) => {
-  const post = (fields, status, json) => ({ path: issue, method: 'POST', body: task(fields), status, json });
-  const rejected = { errors: { customfield_51: 'Not available on this screen', customfield_52: 'Invalid category' } };
-  const option = (id, value) => ({ id, value, self: `https://jira.example.invalid/rest/api/3/customFieldOption/${id}` });
-  const category = option('12', 'Web');
-  const attempts = [[option('11', 'News')], '11', [{ id: '11' }], [{ value: 'News' }]].map((product) =>
-    post({ customfield_51: product, customfield_52: category }, 400, rejected));
-  const retry = post({}, 201, { key: 'DEMO-7' });
-  const { call, read } = await connect(t, [...attempts, retry, ...attempts, retry,
-    { path: sprint, method: 'POST', body: { issues: ['DEMO-7'] }, status: 204 },
-  ], {
-    JIRA_PRODUCT_FIELD: 'customfield_51', JIRA_PRODUCT_ID: '11', JIRA_PRODUCT_VALUE: 'News',
-    JIRA_CATEGORY_FIELD: 'customfield_52', JIRA_DEFAULT_CATEGORY_ID: '12', JIRA_DEFAULT_CATEGORY_VALUE: 'Web',
-  });
-  const text = await call('create-ticket', { summary: 'A task' });
-  assert.ok(!text.isError);
-  assert.match(text.content[0].text, /omitted: customfield_51, customfield_52/);
-  const json = await read('create-ticket', { summary: 'A task', sprint_id: 14 });
-  assert.deepEqual(json.steps.create_ticket.omitted_fields, ['customfield_51', 'customfield_52']);
+  const response = await read('create-ticket', { summary: 'A task', custom_fields: { reference: 'value' } }, true);
+  assert.equal(response.steps.create_ticket.state, 'rejected');
+  assert.equal(response.steps.create_ticket.status, 400);
 });
 
 test('returns compact ticket details, latest comments and worklog totals, with raw output as an escape hatch', async (t) => {
@@ -263,18 +228,17 @@ test('returns compact ticket details, latest comments and worklog totals, with r
     assignee: null, reporter: { accountId: 'user-a', displayName: 'User A', avatarUrls: {} },
     parent: { key: 'DEMO-2', fields: { summary: 'Parent', status: { name: 'Open' } } },
     created: '2026-04-10', updated: '2026-04-11', duedate: null, labels: ['tag'], description,
-    customfield_10016: [{ id: 14, name: 'Next', state: 'active', goal: 'Extra' }], customfield_10020: 'omit',
+    customfield_71: [{ id: 14, name: 'Next', state: 'active', goal: 'Extra' }], customfield_72: 'omit',
     timespent: 2400, worklog: { total: 3, worklogs: [{ id: '88' }] },
   };
   const { call, read } = await connect(t, [
-    { path: catalog, json: [{ id: 'customfield_10016', name: 'Sprint' }] },
-    { path: ticket, query: { fields: `${compactFields},customfield_10016` }, json: { key: 'DEMO-7', fields } },
+    { path: ticket, query: { fields: `${compactFields},customfield_71` }, json: { key: 'DEMO-7', fields } },
     { path: `${ticket}/comment`, query: commentsQuery, json: { total: 10,
       comments: Array.from({ length: 6 }, (_, i) => ({ id: String(10 - i), body: adf(i === 0 ? 'a'.repeat(1_100) : 'hello') })),
     } },
     { path: worklog, query: worklogSummaryQuery, json: { total: 3, worklogs: [{ id: '88' }] } },
     { path: ticket, json: { key: 'DEMO-7', fields } },
-  ]);
+  ], { JIRA_SPRINT_FIELD: 'customfield_71' });
   const compact = await read('get-ticket', { ticket_id: 'DEMO-7' });
   assert.equal(compact.key, 'DEMO-7');
   assert.equal(compact.assignee, null);
@@ -285,15 +249,14 @@ test('returns compact ticket details, latest comments and worklog totals, with r
   assert.deepEqual(compact.comments.map(({ id }) => id), ['10', '9', '8', '7', '6']);
   assert.equal(compact.comments[0].body.length, 1001);
   assert.deepEqual(compact.worklogs, { total: 3, timeSpentSeconds: 2400 });
-  assert.equal(compact.customfield_10020, undefined);
+  assert.equal(compact.customfield_72, undefined);
   const raw = await call('get-ticket', { ticket_id: 'DEMO-7', raw: true });
-  assert.deepEqual(JSON.parse(raw.content[0].text.split('Fields: ')[1]), fields);
+  assert.deepEqual(JSON.parse(raw.content[0].text).fields, fields);
 });
 
 test('compact ticket reads keep the issue and warn separately when optional sections fail', async (t) => {
-  await t.test('sprint discovery and both ancillary reads fail', async (t) => {
+  await t.test('both ancillary reads fail', async (t) => {
     const { read } = await connect(t, [
-      { path: catalog, status: 403 },
       { path: ticket, query: { fields: compactFields }, json: { key: 'DEMO-7', fields: { summary: 'Still readable', timespent: 3600 } } },
       { path: `${ticket}/comment`, query: commentsQuery, status: 403 },
       { path: worklog, query: worklogSummaryQuery, status: 503 },
@@ -304,7 +267,7 @@ test('compact ticket reads keep the issue and warn separately when optional sect
     assert.equal(compact.comments, undefined);
     assert.deepEqual(compact.worklogs, { timeSpentSeconds: 3600 });
     assert.deepEqual(Object.fromEntries(Object.entries(compact.warnings).map(([part, warning]) => [part, warning.status])),
-      { sprint: 403, comments: 403, worklogs: 503 });
+      { comments: 403, worklogs: 503 });
   });
   await t.test('configured sprint projection is rejected', async (t) => {
     const { read } = await connect(t, [
@@ -356,7 +319,7 @@ test('worklogs accept either duration format and use Jira-confirmed data across 
   const args = { ticket_key: 'DEMO-7' };
   assert.match((await read('add-worklog', args, true)).error, /exactly one/);
   assert.match((await read('add-worklog', { ...args, time_spent: '1h', time_spent_seconds: 1 }, true)).error, /exactly one/);
-  const noTimezone = () => client.callTool({ name: 'add-worklog', arguments: { ...args, time_spent: '1h', started: '2026-04-02T08:10:00' } });
+  const noTimezone = () => client.callTool({ name: 'add-worklog', arguments: { ...args, confirm: true, time_spent: '1h', started: '2026-04-02T08:10:00' } });
   const rejected = await noTimezone().catch((error) => error);
   assert.ok(rejected instanceof Error || rejected.isError);
   assert.deepEqual(await read('add-worklog', { ...args, time_spent_seconds: 2400, started: '2026-04-02T08:10:00+02:00', comment: '**Investigation**' }), { ...args, ...work });
@@ -370,13 +333,13 @@ test('worklogs accept either duration format and use Jira-confirmed data across 
 });
 
 test('historical comment, link and Zephyr tools reach the original endpoints', async (t) => {
-  const zephyr = { origin: 'https://zephyr.example.invalid', path: '/connect/public/rest/api/1.0/teststep/17', query: { projectId: '99' } };
+  const zephyr = { path: '/connect/public/rest/api/1.0/teststep/17', query: { projectId: '99' } };
   const ids = { path: ticket, query: { fields: 'project' }, json: { id: '17', fields: { project: { id: '99' } } } };
   const { call } = await connect(t, [
     { path: `${ticket}/comment`, method: 'POST', body: { body: adf('Hi') }, json: { id: '22' }, status: 201 },
     { path: `${ticket}/comment/22`, method: 'PUT', body: { body: adf('Updated') }, status: 204 },
     { path: `${ticket}/comment/22`, method: 'DELETE', status: 204 },
-    { path: '/rest/api/3/issueLink', method: 'POST', body: { outwardIssue: { key: 'DEMO-7' }, inwardIssue: { key: 'DEMO-8' }, type: { name: 'Test Case Linking' } }, status: 201 },
+    { path: '/rest/api/3/issueLink', method: 'POST', body: { outwardIssue: { key: 'DEMO-7' }, inwardIssue: { key: 'DEMO-8' }, type: { name: 'Relates' } }, status: 201 },
     { path: '/rest/api/3/issueLink/35', method: 'DELETE', status: 204 },
     ids, { ...zephyr, json: [{ id: 1, orderId: 1, step: 'Verify' }] },
     ids, { ...zephyr, method: 'POST', body: { projectId: '99', step: 'Confirm', data: '', result: '' }, json: { id: 2 }, status: 201 },
@@ -384,10 +347,11 @@ test('historical comment, link and Zephyr tools reach the original endpoints', a
   const args = { ticket_key: 'DEMO-7' };
   for (const [name, params] of [
     ['add-comment', { ...args, body: 'Hi' }], ['edit-comment', { ...args, comment_id: '22', body: 'Updated' }],
-    ['delete-comment', { ...args, comment_id: '22' }], ['link-tickets', { outward_issue: 'DEMO-7', inward_issue: 'DEMO-8' }],
+    ['delete-comment', { ...args, comment_id: '22' }], ['link-tickets', { outward_issue: 'DEMO-7', inward_issue: 'DEMO-8', link_type: 'Relates' }],
     ['remove-issue-link', { link_id: '35' }],
   ]) assert.ok(!(await call(name, params)).isError);
-  assert.match((await call('get-test-steps', args)).content[0].text, /"step": "Verify"/);
+  const listed = await call('get-test-steps', args);
+  assert.equal(JSON.parse(listed.content[0].text).steps[0].step, 'Verify');
   const added = await call('add-test-steps', { ...args, steps: [{ step: 'Confirm' }] });
   assert.ok(!added.isError);
   assert.equal(added.content[0].text, 'Successfully added 1 test step(s) to ticket DEMO-7:\n\nStep 1: Added successfully');
@@ -396,31 +360,29 @@ test('historical comment, link and Zephyr tools reach the original endpoints', a
 
 test('an uncertain Agile write does not block the linked Test; recovery moves only the Story', async (t) => {
   const story = { path: issue, method: 'POST', status: 201, json: { key: 'DEMO-7' }, body: task({
-    issuetype: { name: 'Story' }, labels: ['QA-Testable'], customfield_34: 3,
+    issuetype: { name: 'Story' },
   }) };
   const testIssue = { path: issue, method: 'POST', status: 201, json: { key: 'DEMO-8' }, body: { fields: {
     project: { key: 'DEMO' }, summary: 'DEMO-7 A task', description: adf('A task'), issuetype: { name: 'Test' },
   } } };
   const link = { path: '/rest/api/3/issueLink', method: 'POST', body: {
-    outwardIssue: { key: 'DEMO-7' }, inwardIssue: { key: 'DEMO-8' }, type: { name: 'Test Case Linking' },
+    outwardIssue: { key: 'DEMO-7' }, inwardIssue: { key: 'DEMO-8' }, type: { name: 'Tests' },
   } };
   const move = { path: sprint, method: 'POST', body: { issues: ['DEMO-7'] } };
   const { call, read } = await connect(t, [
     story, { ...move, networkFailure: true }, testIssue, { ...link, status: 204 },
-    { path: ticket, query: {}, json: { key: 'DEMO-7', fields: { customfield_10016: [] } } },
+    { path: ticket, query: {}, json: { key: 'DEMO-7', fields: { customfield_71: [] } } },
     { ...move, status: 204 }, story, testIssue, { ...link, status: 503 },
     story, { ...testIssue, status: 201, json: {} },
-  ], {
-    AUTO_CREATE_TEST_TICKETS: 'true', JIRA_STORY_POINTS_FIELD: 'customfield_34',
-  });
-  const payload = { summary: 'A task', issue_type: 'Story', story_points: 3 };
+  ], linkedTestEnv);
+  const payload = { summary: 'A task', issue_type: 'Story', create_test_ticket: true };
   const partial = await read('create-ticket', { ...payload, sprint_id: 14 }, true);
   assert.equal(partial.ticket_key, 'DEMO-7');
   assert.equal(partial.test_ticket_key, 'DEMO-8');
   assert.deepEqual(writeStates(partial), { create_ticket: 'done', move_to_sprint: 'uncertain', create_test_ticket: 'done', link_test_ticket: 'done' });
   assert.match(partial.steps.move_to_sprint.recovery, /check.*get-ticket.*before retrying/i);
   const check = await call('get-ticket', { ticket_id: partial.ticket_key, raw: true });
-  assert.deepEqual(JSON.parse(check.content[0].text.split('Fields: ')[1]).customfield_10016, []);
+  assert.deepEqual(JSON.parse(check.content[0].text).fields.customfield_71, []);
   const recovered = await read('move-ticket-to-sprint', { ticket_key: partial.ticket_key, sprint_id: partial.sprint_id });
   assert.equal(recovered.moved, true);
   const error = await read('create-ticket', payload, true);
@@ -441,7 +403,7 @@ test('an uncertain Agile write does not block the linked Test; recovery moves on
 test('Zephyr partial errors contain no JWT, access key or secret key', async (t) => {
   const { call } = await connect(t, [
     { path: ticket, query: { fields: 'project' }, json: { id: '17', fields: { project: { id: '99' } } } },
-    { origin: 'https://zephyr.example.invalid', path: '/connect/public/rest/api/1.0/teststep/17', query: { projectId: '99' },
+    { path: '/connect/public/rest/api/1.0/teststep/17', query: { projectId: '99' },
       method: 'POST', body: { projectId: '99', step: 'Confirm', data: '', result: '' }, status: 401, echoSecrets: true },
   ]);
   const response = await call('add-test-steps', { ticket_key: 'DEMO-7', steps: [{ step: 'Confirm' }] });
@@ -450,12 +412,12 @@ test('Zephyr partial errors contain no JWT, access key or secret key', async (t)
   const data = JSON.parse(response.content[1].text);
   assert.equal(data.steps[0].status, 401);
   assert.equal(data.steps[0].state, 'rejected');
-  assert.match(data.steps[0].errorMessages[0], /REDACTED/);
+  assert.match(data.steps[0].error, /check your configured credentials/);
   assert.doesNotMatch(JSON.stringify(response), /eyJ|TEST_ONLY_ZEPHYR_|RAW_RESPONSE_SENTINEL/);
 });
 
 test('Zephyr stops after a 5xx without resending the uncertain step or attempting later steps', async (t) => {
-  const zephyr = { origin: 'https://zephyr.example.invalid', path: '/connect/public/rest/api/1.0/teststep/17', query: { projectId: '99' }, method: 'POST' };
+  const zephyr = { path: '/connect/public/rest/api/1.0/teststep/17', query: { projectId: '99' }, method: 'POST' };
   const { call } = await connect(t, [
     { path: ticket, query: { fields: 'project' }, json: { id: '17', fields: { project: { id: '99' } } } },
     { ...zephyr, body: { projectId: '99', step: 'First', data: '', result: '' }, status: 201 },
@@ -473,12 +435,12 @@ test('Zephyr stops after a 5xx without resending the uncertain step or attemptin
 
 test('an unresolved primary write leaves dependent steps not attempted', async (t) => {
   const { read } = await connect(t, [
-    { path: issue, method: 'POST', body: task({ issuetype: { name: 'Story' }, labels: ['QA-Testable'], customfield_34: 3 }), status: 503 },
+    { path: issue, method: 'POST', body: task({ issuetype: { name: 'Story' } }), status: 503 },
     { path: ticket, method: 'PUT', body: { fields: { summary: 'New summary' } }, networkFailure: true },
     { path: ticket, method: 'PUT', body: { fields: { summary: 'New summary' } }, status: 204 },
     { path: sprint, method: 'POST', body: { issues: ['DEMO-7'] }, status: 504 },
-  ], { AUTO_CREATE_TEST_TICKETS: 'true', JIRA_STORY_POINTS_FIELD: 'customfield_34' });
-  const created = await read('create-ticket', { summary: 'A task', issue_type: 'Story', story_points: 3, sprint_id: 14 }, true);
+  ], linkedTestEnv);
+  const created = await read('create-ticket', { summary: 'A task', issue_type: 'Story', create_test_ticket: true, sprint_id: 14 }, true);
   assert.deepEqual(writeStates(created), { create_ticket: 'uncertain', move_to_sprint: 'not_attempted', create_test_ticket: 'not_attempted', link_test_ticket: 'not_attempted' });
   assert.equal(created.steps.create_ticket.status, 503);
   assert.match(created.steps.create_ticket.recovery, /Search Jira/);
@@ -507,9 +469,8 @@ test('HTTP failures are safe MCP errors, GET honors Retry-After and uncertain wr
   assert.equal(error.status, 401);
   assert.equal(error.state, 'rejected');
   assert.equal(error.operation, 'create ticket');
-  assert.match(error.errors.summary, /Summary rejected.*REDACTED/);
-  assert.match(error.errorMessages[0], /Denied.*REDACTED/);
-  for (const secret of [token, username, Buffer.from(`${username}:${token}`).toString('base64'), 'RAW_RESPONSE_SENTINEL']) {
+  assert.match(error.error, /check your configured credentials/);
+  for (const secret of [token, username, basic, 'RAW_RESPONSE_SENTINEL', 'Summary rejected', 'Denied']) {
     assert.ok(!JSON.stringify(error).includes(secret));
   }
   const nonJson = await read('get-myself', {}, true);
@@ -523,4 +484,67 @@ test('HTTP failures are safe MCP errors, GET honors Retry-After and uncertain wr
   assert.match(uncertain.error, /verify whether the write succeeded/);
   assert.ok(!JSON.stringify(uncertain).includes(token));
   assert.equal((await read('get-myself')).accountId, 'user-b');
+});
+
+test('read-only mode blocks every mutation before any upstream call, but allows listing transitions', async (t) => {
+  const { read, call } = await connect(t, [{ path: `${ticket}/transitions`, query: { expand: 'transitions.fields' }, json: { transitions: [] } }], {
+    JIRA_ENABLE_WRITES: '',
+  });
+  const args = { ticket_key: 'DEMO-7' };
+  for (const [tool, input] of [
+    ['create-ticket', { summary: 'A task' }], ['update-ticket', { ...args, summary: 'New summary' }],
+    ['add-comment', { ...args, body: 'One comment' }], ['edit-comment', { ...args, comment_id: '12', body: 'Edited' }],
+    ['delete-comment', { ...args, comment_id: '12' }], ['link-tickets', { outward_issue: 'DEMO-7', inward_issue: 'DEMO-8', link_type: 'Relates' }],
+    ['remove-issue-link', { link_id: '12' }], ['transition-ticket', { ...args, transition_id: '12' }],
+    ['move-ticket-to-sprint', { ...args, sprint_id: 14 }], ['assign-ticket', { ...args, assignee: 'me' }],
+    ['add-worklog', { ...args, time_spent: '1h' }], ['add-test-steps', { ...args, steps: [{ step: 'Verify' }] }],
+  ]) {
+    assert.match((await read(tool, input, true)).error, /read-only/i, tool);
+  }
+  assert.equal((await call('transition-ticket', { ...args, comment: 'Not a read parameter' })).isError, true);
+  assert.deepEqual(await read('transition-ticket', args), { ...args, transitions: [] });
+});
+
+test('missing confirmation, malformed IDs, unsafe lengths and unknown fields fail before HTTP', async (t) => {
+  const { unconfirmed } = await connect(t);
+  for (const [tool, input] of [
+    ['create-ticket', { summary: 'A task' }], ['delete-comment', { ticket_key: 'DEMO-7', comment_id: '1', confirm: false }],
+    ['delete-comment', { ticket_key: 'DEMO-7', comment_id: '../2', confirm: true }],
+    ['transition-ticket', { ticket_key: 'DEMO-7', transition_id: '1' }],
+    ['get-ticket', { ticket_id: '..' }],
+    ['search-tickets-jql', { jql: ' '.repeat(5) }], ['search-tickets-jql', { jql: 'project = DEMO', max_results: 2.5 }],
+    ['add-comment', { ticket_key: 'DEMO-7', body: 'x'.repeat(32_001), confirm: true }],
+    ['get-myself', { [token]: token }], ['create-ticket', { summary: 'Wrong flag', confirmed: true }],
+    ['add-test-steps', { ticket_key: 'DEMO-7', confirm: true, steps: [{ step: 'Verify', unexpected: true }] }],
+  ]) {
+    const response = await unconfirmed(tool, input);
+    assert.equal(response.isError, true, tool);
+    assert.ok(!JSON.stringify(response).includes(token), tool);
+  }
+});
+
+test('filters configured credentials and authentication tokens even in successful raw responses and SDK errors', async (t) => {
+  const fields = { [token]: zephyrSecret, summary: username, nested: [`Basic ${basic}`, 'JWT eyJfoo.bar.baz', accessKey, accountId] };
+  const { read, unconfirmed } = await connect(t, [{ path: ticket, json: { key: 'DEMO-7', fields } }]);
+  const raw = await read('get-ticket', { ticket_id: 'DEMO-7', raw: true });
+  assert.deepEqual(raw.fields, { '[REDACTED]': '[REDACTED]', summary: '[REDACTED]', nested: Array(4).fill('[REDACTED]') });
+  const error = await unconfirmed(token, {});
+  assert.equal(error.isError, true);
+  assert.ok(!JSON.stringify(error).includes(token));
+});
+
+test('startup errors name only invalid settings', () => {
+  const run = spawnSync(process.execPath, [bin], { encoding: 'utf8', env: {
+    JIRA_BASE_URL: `http://${username}:${token}@example.invalid`, JIRA_USERNAME: username, JIRA_API_TOKEN: token,
+  } });
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout, '');
+  assert.match(run.stderr, /JIRA_BASE_URL/);
+  assert.ok(!run.stderr.includes(token));
+  assert.ok(!run.stderr.includes(username));
+});
+
+test('authenticated upstream requests never follow redirects', async (t) => {
+  const { read } = await connect(t, [{ path: own, status: 302, headers: { Location: '/redirected' } }]);
+  assert.match((await read('get-myself', {}, true)).error, /request failed/);
 });

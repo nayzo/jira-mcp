@@ -1,63 +1,30 @@
 import { OperationError } from "../http.js";
+import type { Config } from "../config.js";
+import { issueKey } from "../schemas.js";
 import { JiraClient } from "./api.js";
+import { formatJiraContent } from "./formatting.js";
 
 export type IssueFields = Record<string, unknown>;
 
-export function setLegacyDefaults(fields: IssueFields) {
-  const { JIRA_PRODUCT_VALUE: value, JIRA_PRODUCT_ID: id } = process.env;
-  const product = process.env.JIRA_PRODUCT_FIELD?.trim();
-  const category = process.env.JIRA_CATEGORY_FIELD?.trim();
-  if (product && value && id) {
-    fields[product] = [{ self: `https://${process.env.JIRA_HOST}/rest/api/3/customFieldOption/${id}`, value, id }];
-  }
-  const prefix = process.env.USE_ALTERNATE_CATEGORY === "true" ? "JIRA_ALTERNATE_CATEGORY" : "JIRA_DEFAULT_CATEGORY";
-  const categoryId = process.env[`${prefix}_ID`];
-  const categoryValue = process.env[`${prefix}_VALUE`];
-  if (category && categoryId && categoryValue) {
-    fields[category] = { self: `https://${process.env.JIRA_HOST}/rest/api/3/customFieldOption/${categoryId}`, value: categoryValue, id: categoryId };
-  }
+export function customIssueFields(definitions: Config["definitions"], values: Config["createDefaults"]): IssueFields {
+  return Object.fromEntries(Object.entries(values).flatMap(([alias, value]) => {
+    if (value === undefined) return [];
+    const { id, type } = definitions[alias];
+    const formatted = type === "adf" && typeof value === "string" ? formatJiraContent(value)
+      : type === "select" ? { id: value }
+      : type === "multi_select" && Array.isArray(value) ? value.map((id) => ({ id })) : value;
+    return [[id, formatted]];
+  }));
 }
 
 export async function createIssue(jira: JiraClient, fields: IssueFields, operation = "create ticket") {
-  const send = async (payload: IssueFields) => {
-    const result = await jira.post<{ key?: string }>(operation, "/rest/api/3/issue", { fields: payload });
-    if (typeof result?.key !== "string" || !result.key) {
-      throw new OperationError(`${operation}: Jira did not return a key; check whether the issue exists before retrying`,
-        undefined, operation, [], {}, "uncertain");
-    }
-    return result.key;
-  };
-  const { JIRA_PRODUCT_VALUE: value, JIRA_PRODUCT_ID: id } = process.env;
-  const product = process.env.JIRA_PRODUCT_FIELD?.trim();
-  const category = process.env.JIRA_CATEGORY_FIELD?.trim();
-  const payload = { ...fields };
-  const omittedFields: string[] = [];
-  const alternatives = id && value ? [id, [{ id }], [{ value }]] : [];
-  let alternative = 0;
-  while (true) {
-    try {
-      return { key: await send(payload), omittedFields };
-    } catch (error) {
-      if (!(error instanceof OperationError) || error.status !== 400) throw error;
-      const productError = product && Object.hasOwn(payload, product) ? error.errors[product] : undefined;
-      const categoryError = category && Object.hasOwn(payload, category) ? error.errors[category] : undefined;
-      if (product && productError && alternative < alternatives.length) {
-        payload[product] = alternatives[alternative++];
-        continue;
-      }
-      const dropProduct = product && productError && !/required/i.test(productError);
-      const dropCategory = category && categoryError && !/required/i.test(categoryError);
-      if (!dropProduct && !dropCategory) throw error;
-      if (dropProduct) {
-        delete payload[product];
-        omittedFields.push(product);
-      }
-      if (dropCategory) {
-        delete payload[category];
-        omittedFields.push(category);
-      }
-    }
+  const result = await jira.post<{ key?: string }>(operation, "/rest/api/3/issue", { fields });
+  const key = issueKey.safeParse(result?.key);
+  if (!key.success) {
+    throw new OperationError(`${operation}: Jira did not return a valid key; check whether the issue exists before retrying`,
+      undefined, operation, "uncertain");
   }
+  return { key: key.data };
 }
 
 export function linkIssues(jira: JiraClient, outward: string, inward: string, type: string, operation = "link tickets") {

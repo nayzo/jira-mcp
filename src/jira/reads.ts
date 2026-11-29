@@ -1,6 +1,5 @@
 import { OperationError, safeError } from "../http.js";
 import { issuePath, JiraClient } from "./api.js";
-import { JiraFields } from "./fields.js";
 import { adfToMarkdown } from "./formatting.js";
 
 type Fields = Record<string, unknown>;
@@ -50,23 +49,17 @@ function sprintSummary(value: unknown): unknown {
   return { id, name, state, startDate, endDate };
 }
 
-export async function getTicket(jira: JiraClient, fields: JiraFields, key: string, raw?: boolean) {
+export async function getTicket(jira: JiraClient, sprintField: string | undefined, key: string, raw?: boolean) {
   const path = issuePath(key);
   const getIssue = (fields?: string) => jira.get<Issue>("get ticket", path, { fields });
   if (raw) {
     const issue = await getIssue();
     if (!issue?.fields) throw new OperationError("get ticket: no fields returned by Jira");
-    return `JIRA Ticket: ${key}, Fields: ${JSON.stringify(issue.fields, null, 2)}`;
+    return { key: issue.key ?? key, fields: issue.fields };
   }
 
   const warnings: Partial<Record<"sprint" | "comments" | "worklogs", ReturnType<typeof safeError>>> = {};
-  let sprint: string | undefined;
-  try {
-    sprint = await fields.sprintField();
-    if (!sprint) throw new OperationError("Sprint field was not found; configure JIRA_SPRINT_FIELD if the tenant uses a different name");
-  } catch (error) {
-    warnings.sprint = safeError(error);
-  }
+  let sprint = sprintField;
   const issue = await getIssue(sprint ? `${compactFields},${sprint}` : compactFields).catch((error) => {
     if (!sprint || !(error instanceof OperationError) || (error.status !== 400 && error.status !== 403)) throw error;
     warnings.sprint = safeError(error);
