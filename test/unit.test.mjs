@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import { loadConfig, loadHttpConfig } from '../build/config.js';
-import { OperationError } from '../build/http.js';
+import { OperationError, requestJson } from '../build/http.js';
 import { allPages } from '../build/jira/api.js';
 import { adfToMarkdown, formatJiraContent } from '../build/jira/formatting.js';
+import { preview } from '../build/jira/reads.js';
+import { makeRedactor } from '../build/redaction.js';
 import { stepReport, writeStep } from '../build/write-steps.js';
 import { queryStringHash } from '../build/zephyr/auth.js';
 
@@ -72,4 +75,41 @@ test('write-step reports never echo unknown errors or successful payloads', asyn
     state: 'uncertain', error: 'Unexpected internal error', operation: 'write', recovery: 'Check upstream',
   });
   assert.equal((await writeStep('write', recovery, async () => { throw new OperationError('Bad config'); })).state, 'not_attempted');
+});
+
+test('previews redact secrets before truncating, whatever their length, spaces or position', () => {
+  const document = (text) => ({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+  for (const secret of ['SHORTSECRET42', `LONGSECRET${'k'.repeat(600)}`, 'SPACED secret with several words']) {
+    const redact = makeRedactor([secret]);
+    for (const separator of [' ', '']) {
+      for (let visible = 1; visible < secret.length; visible += Math.ceil(secret.length / 12)) {
+        const filler = 'z'.repeat(1_000 - visible - separator.length);
+        const text = preview(document(`${filler}${separator}${secret} ${'z'.repeat(50)}`), redact);
+        const rest = text.slice(filler.length + separator.length).replace(/…$/, '');
+        assert.ok('[REDACTED]'.startsWith(rest.slice(0, 10)), `leaked ${JSON.stringify(rest.slice(0, 20))}`);
+        assert.ok(text.length <= 1_001);
+      }
+    }
+  }
+  assert.equal(preview(null, (text) => text), null);
+});
+
+test('upstream JSON is limited to 5 MB, with or without a declared length', async (t) => {
+  const limit = 5 * 1024 * 1024;
+  const json = (bytes) => JSON.stringify('x'.repeat(bytes - 2));
+  const server = createServer((request, response) => {
+    response.on('error', () => undefined);
+    if (request.url === '/declared') return response.writeHead(200, { 'Content-Length': limit + 1 }).end(json(limit + 1));
+    if (request.url === '/chunked') { response.write(json(limit + 1)); return response.end(); }
+    if (request.url === '/interrupted') { response.write('1'); return setTimeout(() => response.destroy(), 50); }
+    return response.end(json(limit));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const get = (path, method = 'GET') => requestJson(`http://127.0.0.1:${server.address().port}${path}`, 'read', method, {});
+  assert.equal((await get('/exact')).length, limit - 2);
+  await assert.rejects(get('/declared'), /read: response exceeds the 5 MB limit$/);
+  await assert.rejects(get('/chunked'), /read: response exceeds the 5 MB limit$/);
+  await assert.rejects(get('/interrupted'), /read: response was interrupted$/);
+  await assert.rejects(get('/chunked', 'POST'), (error) => error.writeFailure === 'uncertain' && /verify whether the write succeeded/.test(error.message));
 });

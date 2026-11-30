@@ -46,6 +46,7 @@ export async function serveFixtures(t, fixtures) {
       if (url.pathname.startsWith('/connect/')) verifyJwt(request, url);
       else assert.equal(request.headers.authorization, `Basic ${basic}`);
       if (fixture.networkFailure) return request.socket.destroy();
+      await fixture.beforeResponse?.();
       response.writeHead(fixture.status ?? 200, fixture.headers);
       response.end(fixture.echoSecrets ? JSON.stringify({
         errorMessages: [`Denied: ${request.headers.authorization} ${request.headers.zapiaccesskey ?? ''} ${zephyrSecret} ${token}`],

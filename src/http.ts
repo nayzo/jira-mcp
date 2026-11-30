@@ -24,29 +24,28 @@ export function safeError(error: unknown): { error: string; status?: number; ope
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 
 // Bounds the memory used by one upstream response and the size of what can reach the MCP client.
-async function readLimitedJson(response: Response): Promise<unknown> {
-  const declared = Number(response.headers.get("Content-Length"));
-  if (declared > MAX_RESPONSE_BYTES || !response.body) {
+async function readLimitedJson(response: Response): Promise<{ data?: unknown; failure?: string }> {
+  const tooLarge = { failure: "response exceeds the 5 MB limit" };
+  if (Number(response.headers.get("Content-Length")) > MAX_RESPONSE_BYTES) {
     await response.body?.cancel().catch(() => undefined);
-    return undefined;
+    return tooLarge;
   }
-  const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
-    if (done || !value) break;
-    size += value.byteLength;
-    if (size > MAX_RESPONSE_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      return undefined;
+  try {
+    // Leaving the loop early cancels the response body.
+    for await (const chunk of response.body ?? []) {
+      size += chunk.byteLength;
+      if (size > MAX_RESPONSE_BYTES) return tooLarge;
+      chunks.push(chunk);
     }
-    chunks.push(value);
+  } catch {
+    return { failure: "response was interrupted" };
   }
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return { data: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
   } catch {
-    return undefined;
+    return { failure: "invalid JSON from server" };
   }
 }
 
@@ -95,10 +94,10 @@ export async function requestJson<T>(
     return undefined as T;
   }
   if (response.ok) {
-    const data: unknown = await readLimitedJson(response);
-    if (data !== undefined) return data as T;
+    const { data, failure } = await readLimitedJson(response);
+    if (failure === undefined) return data as T;
     throw new OperationError(
-      `${operation}: invalid JSON from server${isWrite ? "; verify whether the write succeeded before retrying" : ""}`,
+      `${operation}: ${failure}${isWrite ? "; verify whether the write succeeded before retrying" : ""}`,
       response.status, operation, isWrite ? "uncertain" : undefined,
     );
   }

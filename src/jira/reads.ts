@@ -11,11 +11,13 @@ type Worklog = { id: string; author?: Person; started?: string; timeSpentSeconds
 
 const compactFields = "summary,issuetype,status,priority,assignee,reporter,parent,labels,created,updated,duedate,resolutiondate,description,timespent";
 export const searchFields = "summary,issuetype,status,priority,assignee,parent,updated,description";
-const preview = (value: unknown) => {
+export type Redact = (text: string) => string;
+
+export const preview = (value: unknown, redact: Redact) => {
   if (value === null || value === undefined) return value;
-  const markdown = adfToMarkdown(value);
-  // Drop the last partial word: a configured secret cut by the limit would no longer match the redaction filter.
-  return markdown.length > 1_000 ? `${markdown.slice(0, 1_000).replace(/(?<=\s)\S{1,200}$/, "")}…` : markdown;
+  // Redact the full text first: a secret cut by the limit would no longer match the filter.
+  const markdown = redact(adfToMarkdown(value));
+  return markdown.length > 1_000 ? `${markdown.slice(0, 1_000)}…` : markdown;
 };
 
 function person(value: Person | null | undefined) {
@@ -50,7 +52,7 @@ function sprintSummary(value: unknown): unknown {
   return { id, name, state, startDate, endDate };
 }
 
-export async function getTicket(jira: JiraClient, sprintField: string | undefined, key: string, raw?: boolean) {
+export async function getTicket(jira: JiraClient, redact: Redact, sprintField: string | undefined, key: string, raw?: boolean) {
   const path = issuePath(key);
   const getIssue = (fields?: string) => jira.get<Issue>("get ticket", path, { fields });
   if (raw) {
@@ -82,7 +84,7 @@ export async function getTicket(jira: JiraClient, sprintField: string | undefine
       const page = await jira.get<{ comments: Comment[] }>("get recent comments", `${path}/comment`, { orderBy: "-created", maxResults: 5 });
       if (!Array.isArray(page?.comments)) throw new OperationError("Jira did not return a comments page");
       return page.comments.slice(0, 5).map(({ id, author, created, updated, body }) => ({
-        id, author: person(author), created, updated, body: preview(body),
+        id, author: person(author), created, updated, body: preview(body, redact),
       }));
     }),
     optional("worklogs", async () => {
@@ -120,7 +122,7 @@ export async function searchTickets(jira: JiraClient, jql: string, maxResults: n
   return { tickets, count: tickets.length, next_page_token: page.nextPageToken, is_last: page.isLast };
 }
 
-export async function listWorklogs(jira: JiraClient, key: string, startAt: number, maxResults: number) {
+export async function listWorklogs(jira: JiraClient, redact: Redact, key: string, startAt: number, maxResults: number) {
   const page = await jira.get<Page & { worklogs: Worklog[] }>("list ticket worklogs", `${issuePath(key)}/worklog`, { startAt, maxResults });
   if (!Array.isArray(page?.worklogs)) throw new OperationError("list ticket worklogs: no page returned by Jira");
   const offset = page.startAt ?? startAt;
@@ -132,7 +134,7 @@ export async function listWorklogs(jira: JiraClient, key: string, startAt: numbe
     total: page.total,
     next_start_at: page.worklogs.length && page.total !== undefined && next < page.total ? next : undefined,
     worklogs: page.worklogs.map(({ id, author, started, timeSpentSeconds, timeSpent, comment }) => ({
-      id, author: person(author), started, timeSpentSeconds, timeSpent, comment: preview(comment),
+      id, author: person(author), started, timeSpentSeconds, timeSpent, comment: preview(comment, redact),
     })),
   };
 }

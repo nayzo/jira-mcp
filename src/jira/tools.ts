@@ -9,7 +9,7 @@ import { errorDetails, skipStep, stepReport, writeStep } from "../write-steps.js
 import { addZephyrTestStep, getJiraTestIds, getZephyrTestSteps } from "../zephyr/test-steps.js";
 import { issuePath, JiraClient, pathSegment } from "./api.js";
 import { formatDescription, formatJiraContent } from "./formatting.js";
-import { getTicket, listWorklogs, searchFields, searchTickets } from "./reads.js";
+import { getTicket, listWorklogs, searchFields, searchTickets, type Redact } from "./reads.js";
 import { getSprints, moveToSprint, resolveSprint } from "./sprints.js";
 import { createIssue, customIssueFields, getMyself, linkIssues, resolveAssignee, type IssueFields } from "./writes.js";
 
@@ -47,7 +47,7 @@ async function runTool(name: string, handler: () => Promise<CallToolResult>) {
   }
 }
 
-export function registerTools(server: McpServer, jira: JiraClient, config: Config) {
+export function registerTools(server: McpServer, jira: JiraClient, config: Config, redact: Redact) {
   const project = (key = config.project) => {
     if (!key) throw new OperationError("Provide project_key or configure JIRA_PROJECT_KEY");
     return key;
@@ -188,7 +188,7 @@ export function registerTools(server: McpServer, jira: JiraClient, config: Confi
 
   tool("get-ticket", "Get compact Jira ticket details or the full Jira fields with raw: true", {
     ticket_id: z.union([issueKey, numericId]), raw: z.boolean().optional(),
-  }, async ({ ticket_id, raw }) => result(await getTicket(jira, config.sprintField, ticket_id, raw)));
+  }, async ({ ticket_id, raw }) => result(await getTicket(jira, redact, config.sprintField, ticket_id, raw)));
 
   tool("search-tickets", "Search for Jira tickets by issue type", {
     issue_type, project_key: projectKey.optional(), ...searchPage, additional_criteria: z.string().trim().min(1).max(4000).optional(),
@@ -339,7 +339,7 @@ export function registerTools(server: McpServer, jira: JiraClient, config: Confi
 
   tool("list-worklogs", "List one page of worklogs on a Jira ticket", {
     ticket_key, start_at: z.number().int().nonnegative().optional(), max_results: positiveInt.max(100).optional(),
-  }, async ({ ticket_key, start_at = 0, max_results = 20 }) => result(await listWorklogs(jira, ticket_key, start_at, max_results)));
+  }, async ({ ticket_key, start_at = 0, max_results = 20 }) => result(await listWorklogs(jira, redact, ticket_key, start_at, max_results)));
 
   tool("get-test-steps", "Get test steps from a test ticket via Zephyr integration", { ticket_key }, async ({ ticket_key }) => {
     const zephyr = zephyrConfig();
