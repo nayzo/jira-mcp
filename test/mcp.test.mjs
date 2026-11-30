@@ -358,6 +358,46 @@ test('historical comment, link and Zephyr tools reach the original endpoints', a
   assert.deepEqual(JSON.parse(added.content[1].text), { ticket_key: 'DEMO-7', steps: [{ step: 1, state: 'done' }] });
 });
 
+test('comment and worklog previews never show part of a configured credential', async (t) => {
+  const body = adf(`${'z'.repeat(995)}${token} tail`);
+  const { call } = await connect(t, [
+    { path: ticket, query: { fields: compactFields }, json: { key: 'DEMO-7', fields: {} } },
+    { path: `${ticket}/comment`, query: commentsQuery, json: { comments: [{ id: '1', body }] } },
+    { path: worklog, query: worklogSummaryQuery, json: { total: 0 } },
+    { path: worklog, query: { startAt: '0', maxResults: '20' }, json: { total: 1, worklogs: [{ id: '2', comment: body }] } },
+  ]);
+  for (const response of [await call('get-ticket', { ticket_id: 'DEMO-7' }), await call('list-worklogs', { ticket_key: 'DEMO-7' })]) {
+    assert.equal(Boolean(response.isError), false);
+    assert.match(response.content[0].text, /z\[REDA…/);
+    assert.ok(!response.content[0].text.includes(`z${token.slice(0, 3)}`));
+  }
+});
+
+test('cancelling a Zephyr batch stops before the next step is sent', async (t) => {
+  const controller = new AbortController();
+  let client;
+  let answered;
+  const firstStep = new Promise((resolve) => { answered = resolve; });
+  ({ client } = await connect(t, [
+    { path: ticket, query: { fields: 'project' }, json: { id: '17', fields: { project: { id: '99' } } } },
+    // A second step would be an unexpected request and fail the fixture server.
+    { path: '/connect/public/rest/api/1.0/teststep/17', query: { projectId: '99' }, method: 'POST', status: 201,
+      body: { projectId: '99', step: 'First', data: '', result: '' },
+      beforeResponse: async () => {
+        controller.abort();
+        // Messages are ordered, so the ping reply proves that the cancellation was received.
+        await client.ping();
+        answered();
+      } },
+  ]));
+  await assert.rejects(client.callTool({ name: 'add-test-steps', arguments: {
+    ticket_key: 'DEMO-7', confirm: true, steps: [{ step: 'First' }, { step: 'Second' }],
+  } }, undefined, { signal: controller.signal }));
+  await firstStep;
+  // Leave enough time for a second request to be sent if cancellation were ignored.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+});
+
 test('an uncertain Agile write does not block the linked Test; recovery moves only the Story', async (t) => {
   const story = { path: issue, method: 'POST', status: 201, json: { key: 'DEMO-7' }, body: task({
     issuetype: { name: 'Story' },

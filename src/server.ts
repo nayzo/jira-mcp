@@ -16,7 +16,7 @@ export async function connectMcpServer(config: Config, transport: Transport, htt
     zephyr?.accessKey, zephyr?.secretKey, zephyr?.accountId, httpToken,
   ]);
   const server = new McpServer({ name: "jira-mcp", version }, { maxToolInputElements: 1000 });
-  registerTools(server, new JiraClient(jira), config);
+  registerTools(server, new JiraClient(jira), config, redact);
   protectToolResults(transport, redact);
   await server.connect(transport);
   return server;

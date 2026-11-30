@@ -15,7 +15,7 @@ Requires Node.js 22.12 or later, a Jira Cloud site, and an [Atlassian API token]
 npx -y @nayzo/jira-mcp
 ```
 
-The command starts an MCP server on stdio. The examples below use placeholders; replace them in your **local** client settings or use your client's secret management features. Pin `@nayzo/jira-mcp@2.0.0` if you want reproducible launches.
+The command starts an MCP server on stdio. The examples below use placeholders; replace them in your **local** client settings or use your client's secret management features. Pin `@nayzo/jira-mcp@2.0.1` if you want reproducible launches.
 
 ### Claude Code
 

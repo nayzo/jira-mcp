@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.1
+
+### Fixed
+
+- Comment and worklog previews now redact configured credentials before they are truncated. In 2.0.0, a credential crossing the 1,000 character limit could be partly returned to the MCP client.
+- Responses over 5 MB and interrupted responses now return a clear error instead of "invalid JSON from server".
+
+### Added
+
+- Regression tests for preview redaction, the response size limit and the cancellation of Zephyr batches.
+
 ## 2.0.0
 
 ### Added
