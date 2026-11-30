@@ -63,7 +63,8 @@ jobs:
           const lookup = spawnSync('npm', ['view', packageVersion, 'version', '--json'], { encoding: 'utf8' });
           if (lookup.error) throw lookup.error;
           const data = JSON.parse(lookup.stdout || 'null');
-          if (lookup.status === 0 && data === version) {
+          // npm 11 returns a string, npm 12 returns an array.
+          if (lookup.status === 0 && [data].flat().includes(version)) {
             console.log(`${packageVersion} is already published`);
             appendFileSync(process.env.GITHUB_OUTPUT, 'publish=false\n');
           } else if (lookup.status !== 0 && data?.error?.code === 'E404') {
